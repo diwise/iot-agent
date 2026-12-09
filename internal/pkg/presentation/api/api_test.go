@@ -9,9 +9,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/diwise/iot-agent/internal/pkg/application"
+	"github.com/diwise/iot-agent/internal/pkg/infrastructure/services/mqtt"
+	"github.com/diwise/iot-agent/internal/pkg/infrastructure/services/storage"
+	"github.com/diwise/iot-agent/pkg/lwm2m"
+	"github.com/diwise/iot-device-mgmt/pkg/client"
+	dmctest "github.com/diwise/iot-device-mgmt/pkg/test"
+	"github.com/diwise/messaging-golang/pkg/messaging"
 
 	"github.com/matryer/is"
 
@@ -184,6 +192,88 @@ func TestSenMLPayload(t *testing.T) {
 	resp, _ := testRequest(is, http.MethodPost, server.URL+"/api/v0/messages/lwm2m", bytes.NewBuffer([]byte(senMLPayload)))
 	is.Equal(resp.StatusCode, http.StatusCreated)
 	is.Equal(len(app.HandleSensorMeasurementListCalls()), 1)
+}
+
+type fakeMQTTMessage struct {
+	topic   string
+	payload []byte
+	qos     byte
+	acked   atomic.Int32
+}
+
+func (m *fakeMQTTMessage) Duplicate() bool   { return false }
+func (m *fakeMQTTMessage) Qos() byte         { return m.qos }
+func (m *fakeMQTTMessage) Retained() bool    { return false }
+func (m *fakeMQTTMessage) Topic() string     { return m.topic }
+func (m *fakeMQTTMessage) MessageID() uint16 { return 1 }
+func (m *fakeMQTTMessage) Payload() []byte   { return m.payload }
+func (m *fakeMQTTMessage) Ack()              { m.acked.Add(1) }
+
+func TestQalcosonicUnsupportedFrameVersionReturns422AndIsAckedByMQTTForwarder(t *testing.T) {
+	is := is.New(t)
+	ctx := t.Context()
+
+	dmc := &dmctest.DeviceManagementClientMock{
+		FindDeviceFromDevEUIFunc: func(ctx context.Context, devEUI string) (client.Device, error) {
+			return &dmctest.DeviceMock{
+				IDFunc:         func() string { return "qalcosonic-device-id" },
+				SensorTypeFunc: func() string { return "qalcosonic" },
+				TypesFunc:      func() []string { return []string{"urn:oma:lwm2m:ext:3424"} },
+				IsActiveFunc:   func() bool { return true },
+				TenantFunc:     func() string { return "default" },
+			}, nil
+		},
+	}
+
+	msgCtx := &messaging.MsgContextMock{
+		PublishOnTopicFunc: func(ctx context.Context, message messaging.TopicMessage) error { return nil },
+		SendCommandToFunc:  func(ctx context.Context, command messaging.Command, key string) error { return nil },
+	}
+
+	store := &storage.StorageMock{
+		SaveFunc: func(ctx context.Context, se types.Event, device client.Device, payload types.SensorPayload, objects []lwm2m.Lwm2mObject, err error) error {
+			return nil
+		},
+	}
+
+	app := application.New(dmc, msgCtx, store, false, "default", map[string]application.DeviceProfileConfig{})
+
+	mux := http.NewServeMux()
+	RegisterHandlers(ctx, mux, app, facades.New("servanet"))
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	const qalcosonicUnsupportedFramePayload = `{"devEUI":"116c52b4274f","deviceProfileName":"qalcosonic","fPort":100,"data":"70xPqOEbhNtpIe9l58zS2XBXKD/zmT1yKvbeHHBgQsfaI2c95WEiMTTTz77x9ERJ6waw"}`
+
+	im := types.IncomingMessage{
+		ID:     "123",
+		Type:   "up",
+		Source: "/topic/456/up",
+		Data:   []byte(qalcosonicUnsupportedFramePayload),
+	}
+	b, _ := json.Marshal(im)
+
+	resp, _ := testRequest(is, http.MethodPost, server.URL+"/api/v0/messages", bytes.NewBuffer(b))
+	is.Equal(resp.StatusCode, http.StatusUnprocessableEntity)
+
+	handler := mqtt.NewMessageHandler(ctx, server.URL+"/api/v0/messages")
+	mqttMsg := &fakeMQTTMessage{
+		topic:   "/topic/456/up",
+		payload: []byte(qalcosonicUnsupportedFramePayload),
+		qos:     1,
+	}
+
+	handler(nil, mqttMsg)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mqttMsg.acked.Load() == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	is.Equal(mqttMsg.acked.Load(), int32(1))
 }
 
 func testSetup(t *testing.T) (*is.I, *application.AppMock, *http.ServeMux) {

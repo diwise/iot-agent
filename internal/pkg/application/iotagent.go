@@ -141,15 +141,22 @@ func (a *app) decodeAndConvert(ctx context.Context, se types.Event) (dmc.Device,
 
 	payload, err := decoder(ctx, se)
 	if err != nil {
-		return device, nil, nil, err
+		return device, nil, nil, wrapDecoderError(err)
 	}
 
 	objects, err := converter(ctx, device.ID(), payload, se.Timestamp)
 	if err != nil {
-		return device, nil, nil, err
+		return device, nil, nil, wrapDecoderError(err)
 	}
 
 	return device, payload, objects, nil
+}
+
+func wrapDecoderError(err error) error {
+	if err == nil || errors.Is(err, types.ErrDecoderError) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrDecoderError, err)
 }
 
 func (a *app) storeSensorEvent(ctx context.Context, se types.Event, device dmc.Device, payload types.SensorPayload, objects []lwm2m.Lwm2mObject, err error) {

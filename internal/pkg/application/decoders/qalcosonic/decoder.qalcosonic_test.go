@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,6 +43,26 @@ func TestFrameVersion(t *testing.T) {
 	_, err = w1h(bytes.NewReader(notOne))
 	if err == nil {
 		t.Fatalf("there should be an error")
+	}
+	if !errors.Is(err, types.ErrDecoderError) {
+		t.Fatalf("expected ErrDecoderError, got %v", err)
+	}
+
+	ev := types.Event{
+		Payload: &types.Payload{
+			FPort: 100,
+			Data:  notOne,
+		},
+	}
+
+	_, err = Decoder(context.Background(), ev)
+	if !errors.Is(err, types.ErrDecoderError) {
+		t.Fatalf("Decoder: expected ErrDecoderError, got %v", err)
+	}
+
+	_, err = DecoderW1h(context.Background(), ev)
+	if !errors.Is(err, types.ErrDecoderError) {
+		t.Fatalf("DecoderW1h: expected ErrDecoderError, got %v", err)
 	}
 }
 

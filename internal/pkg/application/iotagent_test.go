@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"testing"
@@ -182,6 +184,88 @@ func TestQalcosonicInvalidPayload(t *testing.T) {
 	}
 
 	is.NoErr(errors.Join(errs...))
+}
+
+func TestQalcosonicUnsupportedFrameVersionReturnsDecoderError(t *testing.T) {
+	is, dmc, e, s, ctx := testSetup(t)
+	agent := New(dmc, e, s, true, "default", map[string]DeviceProfileConfig{}).(*app)
+
+	raw, err := base64.StdEncoding.DecodeString("70xPqOEbhNtpIe9l58zS2XBXKD/zmT1yKvbeHHBgQsfaI2c95WEiMTTTz77x9ERJ6waw")
+	is.NoErr(err)
+
+	ue, err := facades.New("netmore")(ctx, "payload", qalcosonic_templ(hex.EncodeToString(raw)))
+	is.NoErr(err)
+
+	err = agent.HandleSensorEvent(ctx, ue)
+	is.True(err != nil)
+	is.True(errors.Is(err, types.ErrDecoderError))
+}
+
+type stubRegistry struct {
+	decoder   decoders.DecoderFunc
+	converter decoders.ConverterFunc
+}
+
+func (r stubRegistry) Get(context.Context, string) (decoders.DecoderFunc, decoders.ConverterFunc, bool) {
+	return r.decoder, r.converter, true
+}
+
+func TestDecodeAndConvertWrapsPlainErrorsAsDecoderError(t *testing.T) {
+	t.Run("wraps decoder error", func(t *testing.T) {
+		is, dmc, e, s, ctx := testSetup(t)
+		plainErr := errors.New("plain decoder failure")
+
+		agent := &app{
+			registry: stubRegistry{
+				decoder: func(context.Context, types.Event) (types.SensorPayload, error) {
+					return nil, plainErr
+				},
+				converter: func(context.Context, string, types.SensorPayload, time.Time) ([]lwm2m.Lwm2mObject, error) {
+					return nil, nil
+				},
+			},
+			client:          dmc,
+			msgCtx:          e,
+			store:           s,
+			notFoundDevices: make(map[string]time.Time),
+			dpCfg:           make(map[string]profile),
+		}
+
+		ue, err := facades.New("netmore")(ctx, "payload", qalcosonic_templ("01"))
+		is.NoErr(err)
+
+		err = agent.HandleSensorEvent(ctx, ue)
+		is.True(errors.Is(err, types.ErrDecoderError))
+		is.True(errors.Is(err, plainErr))
+	})
+
+	t.Run("wraps converter error", func(t *testing.T) {
+		is, dmc, e, s, ctx := testSetup(t)
+		plainErr := errors.New("plain converter failure")
+
+		agent := &app{
+			registry: stubRegistry{
+				decoder: func(context.Context, types.Event) (types.SensorPayload, error) {
+					return nil, nil
+				},
+				converter: func(context.Context, string, types.SensorPayload, time.Time) ([]lwm2m.Lwm2mObject, error) {
+					return nil, plainErr
+				},
+			},
+			client:          dmc,
+			msgCtx:          e,
+			store:           s,
+			notFoundDevices: make(map[string]time.Time),
+			dpCfg:           make(map[string]profile),
+		}
+
+		ue, err := facades.New("netmore")(ctx, "payload", qalcosonic_templ("01"))
+		is.NoErr(err)
+
+		err = agent.HandleSensorEvent(ctx, ue)
+		is.True(errors.Is(err, types.ErrDecoderError))
+		is.True(errors.Is(err, plainErr))
+	})
 }
 
 func TestDeterministicGuid(t *testing.T) {

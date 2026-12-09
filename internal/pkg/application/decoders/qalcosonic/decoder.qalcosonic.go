@@ -17,7 +17,7 @@ import (
 	"github.com/diwise/service-chassis/pkg/infrastructure/o11y/logging"
 )
 
-var ErrTimeTooFarOff = fmt.Errorf("sensor time is too far off in the future")
+var ErrTimeTooFarOff = fmt.Errorf("%w: sensor time is too far off in the future", types.ErrDecoderError)
 
 const NoError = 0x00
 
@@ -175,7 +175,7 @@ func convert(ctx context.Context, deviceID string, p Payload) ([]lwm2m.Lwm2mObje
 	for _, obj := range objects {
 		if prev.After(obj.Timestamp()) {
 			log.Warn("out of order timestamps", slog.String("device_id", deviceID), slog.String("object_id", obj.ObjectID()), slog.Time("prev", prev), slog.Time("current", obj.Timestamp()))
-			return nil, fmt.Errorf("out of order timestamps")
+			return nil, fmt.Errorf("%w: out of order timestamps", types.ErrDecoderError)
 		}
 
 		prev = obj.Timestamp()
@@ -573,7 +573,7 @@ func w1h(buf *bytes.Reader) (WaterMeterReading, error) {
 	}
 
 	if p.FrameVersion != 1 {
-		return p, fmt.Errorf("unsupported frame version: %d", p.FrameVersion)
+		return p, fmt.Errorf("%w: unsupported frame version: %d", types.ErrDecoderError, p.FrameVersion)
 	}
 
 	var sensorTime time.Time
