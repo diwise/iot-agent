@@ -1,6 +1,7 @@
 package netmore
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -11,32 +12,37 @@ import (
 )
 
 func HandleEvent(ctx context.Context, messageType string, b []byte) (types.Event, error) {
-	if messageType == "" {
-		messageType = "payload"
+	var uplinkEvent UplinkEvent
+	b = bytes.TrimSpace(b)
+	single := len(b) > 0 && b[0] == '{'
+	if single {
+		if err := json.Unmarshal(b, &uplinkEvent); err != nil {
+			return types.Event{}, err
+		}
+		// ThingPark can use a topic suffix unrelated to the message type.
+		if uplinkEvent.MessageType != "" {
+			messageType = uplinkEvent.MessageType
+		}
 	}
-
-	if messageType != "payload" {
+	if messageType != "" && messageType != "payload" {
 		return types.Event{}, types.ErrUnknownMessageType
 	}
-
-	var uplinkEvents []UplinkEvent
-	err := json.Unmarshal(b, &uplinkEvents)
-	if err != nil {
-		return types.Event{}, err
+	if !single {
+		var uplinkEvents []UplinkEvent
+		if err := json.Unmarshal(b, &uplinkEvents); err != nil {
+			return types.Event{}, err
+		}
+		if len(uplinkEvents) == 0 {
+			return types.Event{}, types.ErrPayloadContainsNoData
+		}
+		uplinkEvent = uplinkEvents[0]
 	}
-
-	if len(uplinkEvents) == 0 {
-		return types.Event{}, types.ErrPayloadContainsNoData
-	}
-
-	uplinkEvent := uplinkEvents[0]
 
 	if uplinkEvent.DevEui == "" {
 		return types.Event{}, types.ErrSensorIDMissing
 	}
 
-	var data []byte
-	data, err = hex.DecodeString(uplinkEvent.Payload)
+	data, err := hex.DecodeString(uplinkEvent.Payload)
 	if err != nil {
 		return types.Event{}, err
 	}

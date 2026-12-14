@@ -46,6 +46,8 @@ Support for Chirpstack v3 payloads.
 
 Support for payloads from [netmore](https://netmoregroup.com/iot-network/)
 
+Set `APPSERVER_FACADE=netmore` for both Netmore arrays and single ThingPark MQTT objects in the same format. Set `MQTT_TOPIC_0` to your uplink topic. For single objects, `"messageType":"payload"` takes precedence over the last topic segment. The native `DevEUI_uplink` envelope is not supported.
+
 ### Servanet
 ...
 
